@@ -1,0 +1,87 @@
+[
+  {
+    "id": "pat-101",
+    "full_name": "Martha Jenkins",
+    "dob": "1958-04-12",
+    "allergies": ["Penicillin"],
+    "conditions": ["Atrial fibrillation", "Hypertension"],
+    "prescriptions": [
+      {
+        "id": "rx-201",
+        "drug_name": "Warfarin",
+        "dosage": "5 mg",
+        "frequency": "once daily",
+        "status": "active"
+      },
+      {
+        "id": "rx-202",
+        "drug_name": "Lisinopril",
+        "dosage": "10 mg",
+        "frequency": "once daily",
+        "status": "active"
+      }
+    ]
+  },
+  {
+    "id": "pat-102",
+    "full_name": "David Morales",
+    "dob": "1974-09-23",
+    "allergies": ["Sulfa drugs"],
+    "conditions": ["Type 2 diabetes mellitus", "Hyperlipidemia"],
+    "prescriptions": [
+      {
+        "id": "rx-203",
+        "drug_name": "Metformin",
+        "dosage": "1000 mg",
+        "frequency": "twice daily",
+        "status": "active"
+      },
+      {
+        "id": "rx-204",
+        "drug_name": "Atorvastatin",
+        "dosage": "40 mg",
+        "frequency": "once nightly",
+        "status": "active"
+      }
+    ]
+  },
+  {
+    "id": "pat-103",
+    "full_name": "Elena Novak",
+    "dob": "1986-01-19",
+    "allergies": [],
+    "conditions": ["Community-acquired pneumonia"],
+    "prescriptions": [
+      {
+        "id": "rx-205",
+        "drug_name": "Amoxicillin",
+        "dosage": "500 mg",
+        "frequency": "three times daily",
+        "status": "active"
+      }
+    ]
+  },
+  {
+    "id": "pat-104",
+    "full_name": "Robert Chen",
+    "dob": "1965-11-03",
+    "allergies": ["Aspirin"],
+    "conditions": ["Chronic kidney disease stage 3", "Hypertension"],
+    "prescriptions": [
+      {
+        "id": "rx-206",
+        "drug_name": "Amlodipine",
+        "dosage": "5 mg",
+        "frequency": "once daily",
+        "status": "active"
+      },
+      {
+        "id": "rx-207",
+        "drug_name": "Ibuprofen",
+        "dosage": "400 mg",
+        "frequency": "as needed",
+        "status": "discontinued"
+      }
+    ]
+  }
+]
