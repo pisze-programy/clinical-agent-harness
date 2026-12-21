@@ -2,16 +2,28 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
+from clinical_harness.config import get_settings
 from clinical_harness.db.connection import get_connection
+from clinical_harness.domain.models import RankedArticle
 from clinical_harness.domain.repository import (
     fetch_patient_by_id,
     fetch_prescriptions,
     search_patients_by_name,
 )
+from clinical_harness.rag.retriever import MedicalLiteratureRetriever
+
+
+class Retriever(Protocol):
+    def search(
+        self,
+        query: str,
+        top_k: int | None = None,
+        min_score: float | None = None,
+    ) -> list[RankedArticle]: ...
 
 
 class PatientLookupInput(BaseModel):
@@ -28,6 +40,17 @@ class PatientLookupInput(BaseModel):
 class PrescriptionLookupInput(BaseModel):
     patient_id: str = Field(min_length=1, description="Patient ID such as pat-101.")
     active_only: bool = Field(default=True, description="Return only active prescriptions.")
+
+
+class LiteratureSearchInput(BaseModel):
+    query: str = Field(min_length=3, description="Clinical literature search query.")
+    top_k: int = Field(default=3, ge=1, le=10, description="Maximum articles to return.")
+    min_score: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Optional minimum cosine similarity score.",
+    )
 
 
 @dataclass(frozen=True)
@@ -55,6 +78,37 @@ def _handle_prescription_lookup(args: BaseModel) -> dict[str, Any]:
     return {"prescriptions": [item.model_dump() for item in items]}
 
 
+def make_literature_handler(
+    retriever: Retriever | None = None,
+) -> Callable[[BaseModel], dict[str, Any]]:
+    def _handle_literature_search(args: BaseModel) -> dict[str, Any]:
+        parsed = LiteratureSearchInput.model_validate(args)
+        threshold = (
+            parsed.min_score
+            if parsed.min_score is not None
+            else get_settings().rag_min_score
+        )
+        active_retriever = retriever or MedicalLiteratureRetriever()
+        results = active_retriever.search(
+            query=parsed.query,
+            top_k=parsed.top_k,
+            min_score=threshold,
+        )
+        filtered = [art for art in results if art.score >= threshold]
+        if not filtered:
+            return {
+                "articles": [],
+                "evidence_status": "insufficient",
+                "message": "No medical literature met the minimum relevance threshold.",
+            }
+        return {
+            "articles": [art.model_dump() for art in filtered],
+            "evidence_status": "sufficient",
+        }
+
+    return _handle_literature_search
+
+
 class ToolRegistry:
     """Register typed tools, export Bedrock toolSpec schemas, and self-heal bad calls."""
 
@@ -70,17 +124,16 @@ class ToolRegistry:
     def build_tool_config(self) -> dict[str, Any] | None:
         if not self._tools:
             return None
-        specs: list[dict[str, Any]] = []
-        for tool in self._tools.values():
-            specs.append(
-                {
-                    "toolSpec": {
-                        "name": tool.name,
-                        "description": tool.description,
-                        "inputSchema": {"json": tool.input_model.model_json_schema()},
-                    }
+        specs = [
+            {
+                "toolSpec": {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "inputSchema": {"json": tool.input_model.model_json_schema()},
                 }
-            )
+            }
+            for tool in self._tools.values()
+        ]
         return {"tools": specs}
 
     def execute(self, name: str, raw_input: dict[str, Any]) -> dict[str, Any]:
@@ -106,7 +159,7 @@ class ToolRegistry:
             }
 
 
-def build_default_registry() -> ToolRegistry:
+def build_default_registry(retriever: Retriever | None = None) -> ToolRegistry:
     registry = ToolRegistry()
     registry.register(
         RegisteredTool(
@@ -122,6 +175,14 @@ def build_default_registry() -> ToolRegistry:
             description="List prescriptions for a given patient_id.",
             input_model=PrescriptionLookupInput,
             handler=_handle_prescription_lookup,
+        )
+    )
+    registry.register(
+        RegisteredTool(
+            name="search_medical_literature",
+            description="Search vector-indexed medical abstracts for clinical evidence.",
+            input_model=LiteratureSearchInput,
+            handler=make_literature_handler(retriever=retriever),
         )
     )
     return registry

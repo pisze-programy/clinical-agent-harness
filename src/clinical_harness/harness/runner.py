@@ -7,8 +7,9 @@ from clinical_harness.db.checkpoints import (
     PostgresCheckpointStore,
     append_user_text,
 )
+from clinical_harness.domain.models import Citation
 from clinical_harness.harness.bedrock import BedrockClient
-from clinical_harness.harness.tools import ToolRegistry, build_default_registry
+from clinical_harness.harness.tools import Retriever, ToolRegistry, build_default_registry
 from clinical_harness.harness.types import (
     BedrockTurnResult,
     ChatRequest,
@@ -19,8 +20,8 @@ from clinical_harness.harness.types import (
 
 DEFAULT_SYSTEM_PROMPT = (
     "You assist licensed U.S. healthcare providers with clinical decision support. "
-    "Use the patient and prescription tools before answering patient-specific questions. "
-    "Never fabricate patient records or medications."
+    "Use patient, prescription, and medical literature tools before answering. "
+    "Cite retrieved source IDs such as [pat-101], [rx-201], and [PMID:...]."
 )
 EMPTY_RESPONSE_FALLBACK = (
     "No clinical response was generated. Please clarify the patient or clinical question."
@@ -47,19 +48,51 @@ def _to_assistant_message(turn: BedrockTurnResult) -> dict[str, Any]:
     return {"role": "assistant", "content": content}
 
 
+def extract_citations(tool_calls: list[ToolCallRecord]) -> list[Citation]:
+    seen: set[str] = set()
+    citations: list[Citation] = []
+    for call in tool_calls:
+        for patient in call.output.get("patients", []):
+            source_id = str(patient.get("id", ""))
+            if source_id and source_id not in seen:
+                seen.add(source_id)
+                label = f"{patient.get('full_name', 'Patient')} ({source_id})"
+                citations.append(
+                    Citation(source_type="patient", source_id=source_id, label=label)
+                )
+        for rx in call.output.get("prescriptions", []):
+            source_id = str(rx.get("id", ""))
+            if source_id and source_id not in seen:
+                seen.add(source_id)
+                label = f"{rx.get('drug_name', 'Rx')} {rx.get('dosage', '')} ({source_id})".strip()
+                citations.append(
+                    Citation(source_type="prescription", source_id=source_id, label=label)
+                )
+        for article in call.output.get("articles", []):
+            source_id = str(article.get("source_id", ""))
+            if source_id and source_id not in seen:
+                seen.add(source_id)
+                label = f"{article.get('title', 'Article')} ({source_id})"
+                citations.append(
+                    Citation(source_type="literature", source_id=source_id, label=label)
+                )
+    return citations
+
+
 class AgentHarness:
-    """Bounded agentic loop with tool dispatch and per-step PostgreSQL checkpoints."""
+    """Bounded agentic loop with tool dispatch, checkpoints, and RAG citation extraction."""
 
     def __init__(
         self,
         llm: LLMClient | None = None,
         tools: ToolRegistry | None = None,
         checkpoints: CheckpointStore | None = None,
+        retriever: Retriever | None = None,
         system_prompt: str = DEFAULT_SYSTEM_PROMPT,
         max_steps: int = 6,
     ) -> None:
         self._llm: LLMClient = llm or BedrockClient()
-        self._tools = tools if tools is not None else build_default_registry()
+        self._tools = tools if tools is not None else build_default_registry(retriever=retriever)
         self._checkpoints: CheckpointStore = checkpoints or PostgresCheckpointStore()
         self._system_prompt = system_prompt
         self._max_steps = max_steps
@@ -68,8 +101,7 @@ class AgentHarness:
         latest = self._checkpoints.load_latest(request.thread_id)
         prior_messages = latest.messages if latest else []
         step = latest.step if latest else 0
-        messages = append_user_text(prior_messages, request.message)
-        return messages, step
+        return append_user_text(prior_messages, request.message), step
 
     def _save_step(self, thread_id: str, step: int, messages: list[dict[str, Any]]) -> int:
         next_step = step + 1
@@ -139,7 +171,6 @@ class AgentHarness:
                 continue
 
             checkpoint_step = self._save_step(request.thread_id, checkpoint_step, messages)
-
             if turn.stop_reason == "max_tokens":
                 truncated = True
                 if step < self._max_steps:
@@ -152,6 +183,7 @@ class AgentHarness:
                 answer=answer,
                 stop_reason=turn.stop_reason,
                 tool_calls=tool_calls,
+                citations=extract_citations(tool_calls),
                 traces=traces,
                 truncated=truncated,
             )
@@ -162,6 +194,7 @@ class AgentHarness:
             answer=answer,
             stop_reason="max_steps",
             tool_calls=tool_calls,
+            citations=extract_citations(tool_calls),
             traces=traces,
             truncated=truncated,
         )
