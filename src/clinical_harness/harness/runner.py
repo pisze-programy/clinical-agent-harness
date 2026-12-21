@@ -9,6 +9,8 @@ from clinical_harness.db.checkpoints import (
 )
 from clinical_harness.domain.models import Citation
 from clinical_harness.harness.bedrock import BedrockClient
+from clinical_harness.harness.guardrails import GroundingVerifier, ScopeGuard
+from clinical_harness.harness.prompts import get_system_prompt
 from clinical_harness.harness.tools import Retriever, ToolRegistry, build_default_registry
 from clinical_harness.harness.types import (
     BedrockTurnResult,
@@ -18,11 +20,6 @@ from clinical_harness.harness.types import (
     ToolCallRecord,
 )
 
-DEFAULT_SYSTEM_PROMPT = (
-    "You assist licensed U.S. healthcare providers with clinical decision support. "
-    "Use patient, prescription, and medical literature tools before answering. "
-    "Cite retrieved source IDs such as [pat-101], [rx-201], and [PMID:...]."
-)
 EMPTY_RESPONSE_FALLBACK = (
     "No clinical response was generated. Please clarify the patient or clinical question."
 )
@@ -57,9 +54,7 @@ def extract_citations(tool_calls: list[ToolCallRecord]) -> list[Citation]:
             if source_id and source_id not in seen:
                 seen.add(source_id)
                 label = f"{patient.get('full_name', 'Patient')} ({source_id})"
-                citations.append(
-                    Citation(source_type="patient", source_id=source_id, label=label)
-                )
+                citations.append(Citation(source_type="patient", source_id=source_id, label=label))
         for rx in call.output.get("prescriptions", []):
             source_id = str(rx.get("id", ""))
             if source_id and source_id not in seen:
@@ -80,7 +75,7 @@ def extract_citations(tool_calls: list[ToolCallRecord]) -> list[Citation]:
 
 
 class AgentHarness:
-    """Bounded agentic loop with tool dispatch, checkpoints, and RAG citation extraction."""
+    """Clinical agent harness with loop guards, tools, checkpoints, RAG, and guardrails."""
 
     def __init__(
         self,
@@ -88,13 +83,20 @@ class AgentHarness:
         tools: ToolRegistry | None = None,
         checkpoints: CheckpointStore | None = None,
         retriever: Retriever | None = None,
-        system_prompt: str = DEFAULT_SYSTEM_PROMPT,
+        scope_guard: ScopeGuard | None = None,
+        grounding_verifier: GroundingVerifier | None = None,
+        prompt_version: str | None = None,
+        system_prompt: str | None = None,
         max_steps: int = 6,
     ) -> None:
         self._llm: LLMClient = llm or BedrockClient()
         self._tools = tools if tools is not None else build_default_registry(retriever=retriever)
         self._checkpoints: CheckpointStore = checkpoints or PostgresCheckpointStore()
-        self._system_prompt = system_prompt
+        self._scope_guard = scope_guard or ScopeGuard()
+        self._grounding_verifier = grounding_verifier or GroundingVerifier()
+        self._system_prompt = (
+            system_prompt if system_prompt is not None else get_system_prompt(prompt_version)
+        )
         self._max_steps = max_steps
 
     def _load_thread_state(self, request: ChatRequest) -> tuple[list[dict[str, Any]], int]:
@@ -122,10 +124,7 @@ class AgentHarness:
             output = self._tools.execute(name, arguments)
             tool_calls.append(
                 ToolCallRecord(
-                    tool_use_id=tool_use_id,
-                    name=name,
-                    arguments=arguments,
-                    output=output,
+                    tool_use_id=tool_use_id, name=name, arguments=arguments, output=output
                 )
             )
             result_blocks.append(
@@ -139,7 +138,55 @@ class AgentHarness:
             )
         return {"role": "user", "content": result_blocks}
 
+    def _verify_and_repair(
+        self,
+        thread_id: str,
+        answer: str,
+        citations: list[Citation],
+        tool_calls: list[ToolCallRecord],
+        messages: list[dict[str, Any]],
+        checkpoint_step: int,
+        traces: list[StepTrace],
+    ) -> tuple[str, bool]:
+        report = self._grounding_verifier.verify(answer, citations, tool_calls)
+        if report.grounded:
+            return answer, True
+
+        available_list = ", ".join(f"[{cid}]" for cid in report.available_ids) or "none"
+        repair_prompt = (
+            f"Grounding check failed: {report.reason} "
+            f"Revise your previous answer concisely using ONLY retrieved source IDs "
+            f"({available_list}) in brackets, or explicitly state that evidence is insufficient."
+        )
+        repaired_messages = append_user_text(messages, repair_prompt)
+        repair_turn = self._llm.converse(
+            messages=repaired_messages,
+            system_prompt=self._system_prompt,
+        )
+        repaired_messages.append(_to_assistant_message(repair_turn))
+        self._save_step(thread_id, checkpoint_step, repaired_messages)
+        traces.append(
+            StepTrace(
+                step=len(traces) + 1,
+                stop_reason=repair_turn.stop_reason,
+                text_length=len(repair_turn.text),
+            )
+        )
+        repaired_answer = repair_turn.text or answer
+        recheck = self._grounding_verifier.verify(repaired_answer, citations, tool_calls)
+        return repaired_answer, recheck.grounded
+
     def run_turn(self, request: ChatRequest) -> ChatResponse:
+        decision = self._scope_guard.check(request.message)
+        if not decision.allowed:
+            return ChatResponse(
+                thread_id=request.thread_id,
+                answer=decision.refusal_message or "Request refused by clinical scope policy.",
+                stop_reason="refused",
+                refused=True,
+                grounded=True,
+            )
+
         messages, checkpoint_step = self._load_thread_state(request)
         tool_calls: list[ToolCallRecord] = []
         traces: list[StepTrace] = []
@@ -177,24 +224,30 @@ class AgentHarness:
                     messages = append_user_text(messages, CONTINUATION_PROMPT)
                     continue
 
-            answer = "\n".join(answer_chunks).strip() or EMPTY_RESPONSE_FALLBACK
+            citations = extract_citations(tool_calls)
+            raw_answer = "\n".join(answer_chunks).strip() or EMPTY_RESPONSE_FALLBACK
+            answer, grounded = self._verify_and_repair(
+                request.thread_id, raw_answer, citations, tool_calls, messages,
+                checkpoint_step, traces,
+            )
             return ChatResponse(
                 thread_id=request.thread_id,
                 answer=answer,
                 stop_reason=turn.stop_reason,
                 tool_calls=tool_calls,
-                citations=extract_citations(tool_calls),
+                citations=citations,
                 traces=traces,
+                grounded=grounded,
                 truncated=truncated,
             )
 
-        answer = "\n".join(answer_chunks).strip() or MAX_STEPS_FALLBACK
+        citations = extract_citations(tool_calls)
         return ChatResponse(
             thread_id=request.thread_id,
-            answer=answer,
+            answer="\n".join(answer_chunks).strip() or MAX_STEPS_FALLBACK,
             stop_reason="max_steps",
             tool_calls=tool_calls,
-            citations=extract_citations(tool_calls),
+            citations=citations,
             traces=traces,
             truncated=truncated,
         )
