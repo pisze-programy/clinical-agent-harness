@@ -2,6 +2,11 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
+from clinical_harness.db.checkpoints import (
+    CheckpointStore,
+    PostgresCheckpointStore,
+    append_user_text,
+)
 from clinical_harness.harness.bedrock import BedrockClient
 from clinical_harness.harness.tools import ToolRegistry, build_default_registry
 from clinical_harness.harness.types import (
@@ -43,19 +48,33 @@ def _to_assistant_message(turn: BedrockTurnResult) -> dict[str, Any]:
 
 
 class AgentHarness:
-    """Bounded turn loop with schema-driven tool dispatch and self-healing recovery."""
+    """Bounded agentic loop with tool dispatch and per-step PostgreSQL checkpoints."""
 
     def __init__(
         self,
         llm: LLMClient | None = None,
         tools: ToolRegistry | None = None,
+        checkpoints: CheckpointStore | None = None,
         system_prompt: str = DEFAULT_SYSTEM_PROMPT,
         max_steps: int = 6,
     ) -> None:
         self._llm: LLMClient = llm or BedrockClient()
         self._tools = tools if tools is not None else build_default_registry()
+        self._checkpoints: CheckpointStore = checkpoints or PostgresCheckpointStore()
         self._system_prompt = system_prompt
         self._max_steps = max_steps
+
+    def _load_thread_state(self, request: ChatRequest) -> tuple[list[dict[str, Any]], int]:
+        latest = self._checkpoints.load_latest(request.thread_id)
+        prior_messages = latest.messages if latest else []
+        step = latest.step if latest else 0
+        messages = append_user_text(prior_messages, request.message)
+        return messages, step
+
+    def _save_step(self, thread_id: str, step: int, messages: list[dict[str, Any]]) -> int:
+        next_step = step + 1
+        self._checkpoints.save(thread_id, next_step, messages)
+        return next_step
 
     def _execute_tool_uses(
         self,
@@ -89,9 +108,7 @@ class AgentHarness:
         return {"role": "user", "content": result_blocks}
 
     def run_turn(self, request: ChatRequest) -> ChatResponse:
-        messages: list[dict[str, Any]] = [
-            {"role": "user", "content": [{"text": request.message}]}
-        ]
+        messages, checkpoint_step = self._load_thread_state(request)
         tool_calls: list[ToolCallRecord] = []
         traces: list[StepTrace] = []
         answer_chunks: list[str] = []
@@ -118,35 +135,16 @@ class AgentHarness:
 
             if turn.stop_reason == "tool_use" and turn.tool_uses:
                 messages.append(self._execute_tool_uses(turn.tool_uses, tool_calls))
+                checkpoint_step = self._save_step(request.thread_id, checkpoint_step, messages)
                 continue
 
-            if turn.stop_reason == "end_turn":
-                answer = "\n".join(answer_chunks).strip() or EMPTY_RESPONSE_FALLBACK
-                return ChatResponse(
-                    thread_id=request.thread_id,
-                    answer=answer,
-                    stop_reason="end_turn",
-                    tool_calls=tool_calls,
-                    traces=traces,
-                    truncated=truncated,
-                )
+            checkpoint_step = self._save_step(request.thread_id, checkpoint_step, messages)
 
             if turn.stop_reason == "max_tokens":
                 truncated = True
                 if step < self._max_steps:
-                    messages.append(
-                        {"role": "user", "content": [{"text": CONTINUATION_PROMPT}]}
-                    )
+                    messages = append_user_text(messages, CONTINUATION_PROMPT)
                     continue
-                answer = "\n".join(answer_chunks).strip() or MAX_STEPS_FALLBACK
-                return ChatResponse(
-                    thread_id=request.thread_id,
-                    answer=answer,
-                    stop_reason="max_tokens",
-                    tool_calls=tool_calls,
-                    traces=traces,
-                    truncated=True,
-                )
 
             answer = "\n".join(answer_chunks).strip() or EMPTY_RESPONSE_FALLBACK
             return ChatResponse(
