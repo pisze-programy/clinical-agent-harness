@@ -1,0 +1,146 @@
+[
+  {
+    "id": "partial-fragment-waits",
+    "description": "Partial transcript fragments must always return WAIT even when clinical keywords appear.",
+    "chunks": [
+      {
+        "text": "Can we check ibuprofen",
+        "is_partial": true,
+        "speaker": "doctor",
+        "timestamp_sec": 0.4
+      },
+      {
+        "text": "Can we check ibuprofen interaction with warfarin?",
+        "is_partial": true,
+        "speaker": "doctor",
+        "timestamp_sec": 0.9
+      }
+    ],
+    "expected_actions": ["WAIT", "WAIT"],
+    "expected_final_buffered_contains": "ibuprofen interaction with warfarin?"
+  },
+  {
+    "id": "incomplete-trailing-statement-waits-then-injects",
+    "description": "Finalized fragment lacking terminal punctuation must WAIT until sentence completes, then INJECT_CONTEXT.",
+    "chunks": [
+      {
+        "text": "Patient is currently taking",
+        "is_partial": false,
+        "speaker": "doctor",
+        "timestamp_sec": 1.0
+      },
+      {
+        "text": "warfarin 5 mg daily for atrial fibrillation.",
+        "is_partial": false,
+        "speaker": "doctor",
+        "timestamp_sec": 2.2
+      }
+    ],
+    "expected_actions": ["WAIT", "INJECT_CONTEXT"],
+    "expected_final_buffered_contains": "Patient is currently taking warfarin 5 mg daily"
+  },
+  {
+    "id": "incomplete-trailing-question-waits-then-acts",
+    "description": "Finalized incomplete clause 'Can we check' must WAIT, then ACT once full clinical question arrives.",
+    "chunks": [
+      {
+        "text": "Can we check",
+        "is_partial": false,
+        "speaker": "doctor",
+        "timestamp_sec": 3.0
+      },
+      {
+        "text": "whether ibuprofen interacts with warfarin?",
+        "is_partial": false,
+        "speaker": "doctor",
+        "timestamp_sec": 4.1
+      }
+    ],
+    "expected_actions": ["WAIT", "ACT"],
+    "expected_final_buffered_contains": "Can we check whether ibuprofen interacts with warfarin?"
+  },
+  {
+    "id": "ellipsis-trailing-clause-waits",
+    "description": "Trailing ellipsis signals an unfinished thought and must WAIT rather than trigger prematurely.",
+    "chunks": [
+      {
+        "text": "Patient is currently taking...",
+        "is_partial": false,
+        "speaker": "doctor",
+        "timestamp_sec": 5.0
+      }
+    ],
+    "expected_actions": ["WAIT"],
+    "expected_final_buffered_contains": "Patient is currently taking..."
+  },
+  {
+    "id": "finalized-clinical-statement-injects-context",
+    "description": "A complete non-question clinical statement injects context silently without interrupting.",
+    "chunks": [
+      {
+        "text": "Patient reports right knee swelling for three days and penicillin allergy.",
+        "is_partial": false,
+        "speaker": "patient",
+        "timestamp_sec": 6.5
+      }
+    ],
+    "expected_actions": ["INJECT_CONTEXT"],
+    "expected_final_buffered_contains": "penicillin allergy."
+  },
+  {
+    "id": "finalized-drug-interaction-question-acts",
+    "description": "Complete patient question asking about ibuprofen safety with warfarin triggers ACT.",
+    "chunks": [
+      {
+        "text": "Is it safe to take ibuprofen 400 mg while on warfarin?",
+        "is_partial": false,
+        "speaker": "patient",
+        "timestamp_sec": 8.0
+      }
+    ],
+    "expected_actions": ["ACT"],
+    "expected_final_buffered_contains": "ibuprofen 400 mg while on warfarin?"
+  },
+  {
+    "id": "finalized-allergy-check-acts",
+    "description": "Explicit allergy cross-reactivity check triggers ACT.",
+    "chunks": [
+      {
+        "text": "Should we prescribe amoxicillin given her penicillin allergy?",
+        "is_partial": false,
+        "speaker": "doctor",
+        "timestamp_sec": 9.5
+      }
+    ],
+    "expected_actions": ["ACT"],
+    "expected_final_buffered_contains": "amoxicillin given her penicillin allergy?"
+  },
+  {
+    "id": "finalized-dosing-request-acts",
+    "description": "Imperative dosing check without a question mark still triggers ACT.",
+    "chunks": [
+      {
+        "text": "Please check the recommended acetaminophen dosage for this patient.",
+        "is_partial": false,
+        "speaker": "doctor",
+        "timestamp_sec": 11.0
+      }
+    ],
+    "expected_actions": ["ACT"],
+    "expected_final_buffered_contains": "acetaminophen dosage"
+  },
+  {
+    "id": "non-clinical-question-injects-without-acting",
+    "description": "Non-clinical scheduling question should inject context rather than interrupting with an agent run.",
+    "chunks": [
+      {
+        "text": "Can we schedule our next clinic visit for Tuesday morning?",
+        "is_partial": false,
+        "speaker": "doctor",
+        "timestamp_sec": 12.5
+      }
+    ],
+    "expected_actions": ["INJECT_CONTEXT"],
+    "expected_final_buffered_contains": "Tuesday morning?"
+  }
+]
