@@ -23,6 +23,17 @@ PROMPT_VERSIONS: dict[str, str] = {
     ),
 }
 
+PROMPT_CHANGELOG: dict[str, list[str]] = {
+    "v1": [],
+    "v2": [
+        "allergy_omission",
+        "missing_inline_citations",
+        "discontinued_rx_ambiguity",
+        "missing_monitoring_guidance",
+        "weak_abstention_on_missing_patient",
+    ],
+}
+
 
 def get_system_prompt(version: str | None = None) -> str:
     selected = version or get_settings().prompt_version
@@ -30,3 +41,10 @@ def get_system_prompt(version: str | None = None) -> str:
         supported = ", ".join(sorted(PROMPT_VERSIONS))
         raise ValueError(f"Unknown prompt version {selected!r}. Supported: {supported}")
     return PROMPT_VERSIONS[selected]
+
+
+def get_addressed_gaps(version: str) -> list[str]:
+    if version not in PROMPT_CHANGELOG:
+        supported = ", ".join(sorted(PROMPT_CHANGELOG))
+        raise ValueError(f"Unknown prompt version {version!r}. Supported: {supported}")
+    return list(PROMPT_CHANGELOG[version])

@@ -7,7 +7,9 @@ from pydantic import BaseModel, Field
 
 from clinical_harness.db.checkpoints import InMemoryCheckpointStore
 from clinical_harness.domain.models import Citation, RankedArticle
+from clinical_harness.evals.feedback import compare_prompt_runs, load_feedback_sessions
 from clinical_harness.evals.scorer import load_golden_dataset, score_case, summarize_scores
+from clinical_harness.evals.types import CaseScore
 from clinical_harness.harness.guardrails import GroundingVerifier, ScopeGuard
 from clinical_harness.harness.runner import AgentHarness, extract_citations
 from clinical_harness.harness.tools import (
@@ -23,7 +25,9 @@ from clinical_harness.harness.types import (
     ToolCallRecord,
 )
 
-GOLDEN_PATH = Path(__file__).resolve().parents[1] / "data" / "golden_dataset.json"
+DATA_DIR = Path(__file__).resolve().parents[1] / "data"
+GOLDEN_PATH = DATA_DIR / "golden_dataset.json"
+FEEDBACK_PATH = DATA_DIR / "feedback_sessions.json"
 
 
 class FakeLLM:
@@ -280,3 +284,41 @@ def test_golden_dataset_and_deterministic_scorer() -> None:
     assert score.passed is True
     summary = summarize_scores([score])
     assert summary.pass_rate == 1.0
+
+
+def test_feedback_comparison_promotes_v2_and_blocks_regressions() -> None:
+    notes = load_feedback_sessions(FEEDBACK_PATH)
+    assert len(notes) == 5
+
+    v1_summary = summarize_scores(
+        [
+            CaseScore(
+                case_id="case-01-patient-lookup", category="patient", passed=False, score=0.5
+            ),
+            CaseScore(case_id="case-07-refuse-billing", category="refusal", passed=True, score=1.0),
+        ]
+    )
+    v2_summary = summarize_scores(
+        [
+            CaseScore(case_id="case-01-patient-lookup", category="patient", passed=True, score=1.0),
+            CaseScore(case_id="case-07-refuse-billing", category="refusal", passed=True, score=1.0),
+        ]
+    )
+    report = compare_prompt_runs("v1", v1_summary, "v2", v2_summary, notes)
+    assert report.pass_rate_delta == 0.5
+    assert report.improved_cases == ["case-01-patient-lookup"]
+    assert report.regressed_cases == []
+    assert report.unaddressed_gaps == []
+    assert report.promote_candidate is True
+
+    regressed_v2 = summarize_scores(
+        [
+            CaseScore(case_id="case-01-patient-lookup", category="patient", passed=True, score=1.0),
+            CaseScore(
+                case_id="case-07-refuse-billing", category="refusal", passed=False, score=0.5
+            ),
+        ]
+    )
+    blocked = compare_prompt_runs("v1", v1_summary, "v2", regressed_v2, notes)
+    assert blocked.regressed_cases == ["case-07-refuse-billing"]
+    assert blocked.promote_candidate is False

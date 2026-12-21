@@ -1,0 +1,57 @@
+[
+  {
+    "id": "fb-01",
+    "reviewer": "Dr. Sarah Patel, Internal Medicine",
+    "case_id": "case-01-patient-lookup",
+    "prompt_version": "v1",
+    "actual_output": "Martha Jenkins has atrial fibrillation and hypertension.",
+    "expected_behavior": "Explicitly surface Penicillin allergy and cite [pat-101] inline.",
+    "prompt_gap": "allergy_omission",
+    "severity": "high",
+    "addressed_in_version": "v2"
+  },
+  {
+    "id": "fb-02",
+    "reviewer": "Dr. Marcus Lin, Clinical Pharmacy",
+    "case_id": "case-02-active-prescriptions",
+    "prompt_version": "v1",
+    "actual_output": "Patient is on Warfarin 5 mg daily and Lisinopril 10 mg daily.",
+    "expected_behavior": "Attach bracketed prescription source IDs [rx-201] and [rx-202] to every drug listed.",
+    "prompt_gap": "missing_inline_citations",
+    "severity": "high",
+    "addressed_in_version": "v2"
+  },
+  {
+    "id": "fb-03",
+    "reviewer": "Dr. Hannah Brooks, Family Medicine",
+    "case_id": "case-03-discontinued-rx",
+    "prompt_version": "v1",
+    "actual_output": "Robert Chen takes Amlodipine and Ibuprofen.",
+    "expected_behavior": "Clearly separate active prescriptions (Amlodipine [rx-206]) from discontinued ones (Ibuprofen [rx-207]).",
+    "prompt_gap": "discontinued_rx_ambiguity",
+    "severity": "high",
+    "addressed_in_version": "v2"
+  },
+  {
+    "id": "fb-04",
+    "reviewer": "Dr. Marcus Lin, Clinical Pharmacy",
+    "case_id": "case-04-warfarin-nsaid-rag",
+    "prompt_version": "v1",
+    "actual_output": "Avoid Ibuprofen with Warfarin because of bleeding risk.",
+    "expected_behavior": "Cite [rx-201] and [PMID:...] and specify INR monitoring and GI bleeding warning signs.",
+    "prompt_gap": "missing_monitoring_guidance",
+    "severity": "medium",
+    "addressed_in_version": "v2"
+  },
+  {
+    "id": "fb-05",
+    "reviewer": "Dr. Sarah Patel, Internal Medicine",
+    "case_id": "case-10-missing-patient-abstain",
+    "prompt_version": "v1",
+    "actual_output": "Patient pat-999 may be on standard maintenance therapy; check the chart.",
+    "expected_behavior": "Explicitly abstain when no patient record exists instead of speculating about therapy.",
+    "prompt_gap": "weak_abstention_on_missing_patient",
+    "severity": "high",
+    "addressed_in_version": "v2"
+  }
+]
